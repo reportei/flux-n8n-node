@@ -10,7 +10,9 @@ export class FluxApi implements ICredentialType {
 
 	displayName = 'Flux API';
 
-	documentationUrl = 'https://flux.reportei.com';
+	icon = { light: 'file:flux.svg', dark: 'file:flux.dark.svg' } as const;
+
+	documentationUrl = 'https://github.com/reportei/flux-n8n-node#readme';
 
 	properties: INodeProperties[] = [
 		{
@@ -20,7 +22,8 @@ export class FluxApi implements ICredentialType {
 			typeOptions: { password: true },
 			default: '',
 			required: true,
-			description: 'Create it in Flux under Account settings → API',
+			description:
+				'Go to the <a href="https://flux.reportei.com/company/edit/api" target="_blank">API Tokens</a> page in your Flux account settings, create a token and paste it here',
 		},
 		{
 			displayName: 'Base URL',

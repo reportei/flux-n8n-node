@@ -16,7 +16,7 @@ export class FluxTrigger implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'Flux Trigger',
 		name: 'fluxTrigger',
-		icon: 'file:flux.svg',
+		icon: { light: 'file:flux.svg', dark: 'file:flux.dark.svg' },
 		group: ['trigger'],
 		version: 1,
 		subtitle: '={{$parameter["event"]}}',
@@ -54,13 +54,22 @@ export class FluxTrigger implements INodeType {
 				],
 			},
 			{
-				displayName: 'Project Name or ID',
-				name: 'projectId',
-				type: 'options',
-				typeOptions: { loadOptionsMethod: 'getTriggerProjects' },
-				default: '',
-				description:
-					'Leave empty to receive events from every project the API key reaches. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+				displayName: 'Options',
+				name: 'options',
+				type: 'collection',
+				placeholder: 'Add Option',
+				default: {},
+				options: [
+					{
+						displayName: 'Project Name or ID',
+						name: 'projectId',
+						type: 'options',
+						typeOptions: { loadOptionsMethod: 'getTriggerProjects' },
+						default: '',
+						description:
+							'Leave empty to receive events from every project the API key reaches. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+					},
+				],
 			},
 		],
 	};
@@ -80,14 +89,14 @@ export class FluxTrigger implements INodeType {
 			},
 
 			async create(this: IHookFunctions): Promise<boolean> {
-				const projectId = this.getNodeParameter('projectId', '') as string | number;
+				const projectId = (this.getNodeParameter('options', {}) as IDataObject).projectId as string | number | undefined;
 
 				const response = await fluxApiRequest.call(this, 'POST', '/webhooks', {
 					url: this.getNodeWebhookUrl('default') as string,
 					events: [this.getNodeParameter('event') as string],
 					source: 'n8n',
 					projects: projectId || 'all',
-					description: `n8n workflow ${this.getWorkflow().id ?? ''}`.trim(),
+					description: `n8n: ${this.getWorkflow().name ?? this.getWorkflow().id ?? ''}`.slice(0, 255),
 				});
 
 				const subscription = response.data as IDataObject;
@@ -103,7 +112,7 @@ export class FluxTrigger implements INodeType {
 
 				if (staticData.webhookId) {
 					try {
-						await fluxApiRequest.call(this, 'DELETE', `/webhooks/${staticData.webhookId}`);
+						await fluxApiRequest.call(this, 'DELETE', `/webhooks/${encodeURIComponent(String(staticData.webhookId))}`);
 					} catch (error) {
 						// Already gone on the Flux side, e.g. removed after the URL stopped answering.
 						if (!isNotFound(error)) return false;
@@ -120,15 +129,12 @@ export class FluxTrigger implements INodeType {
 
 	async webhook(this: IWebhookFunctions): Promise<IWebhookResponseData> {
 		const secret = this.getWorkflowStaticData('node').webhookSecret as string | undefined;
+		const rawBody = (this.getRequestObject() as unknown as { rawBody?: Buffer }).rawBody;
+		const header = this.getHeaderData()['flux-signature'] as string | undefined;
 
-		if (secret) {
-			const rawBody = (this.getRequestObject() as unknown as { rawBody?: Buffer }).rawBody;
-			const header = this.getHeaderData()['flux-signature'] as string | undefined;
-
-			if (!rawBody || !header || !verifyFluxSignature(rawBody.toString('utf8'), header, secret)) {
-				this.getResponseObject().status(401).send('Invalid Flux-Signature');
-				return { noWebhookResponse: true };
-			}
+		if (!secret || !rawBody || !header || !verifyFluxSignature(rawBody.toString('utf8'), header, secret)) {
+			this.getResponseObject().status(401).send('Invalid Flux-Signature');
+			return { noWebhookResponse: true };
 		}
 
 		return { workflowData: [this.helpers.returnJsonArray(this.getBodyData())] };

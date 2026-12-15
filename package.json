@@ -23,8 +23,10 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc && npm run copy:icons",
-    "copy:icons": "cp nodes/Flux/flux.svg dist/nodes/Flux/ && cp nodes/FluxTrigger/flux.svg dist/nodes/FluxTrigger/",
+    "copy:icons": "cp nodes/Flux/*.svg dist/nodes/Flux/ && cp nodes/FluxTrigger/*.svg dist/nodes/FluxTrigger/ && cp credentials/*.svg dist/credentials/",
     "dev": "tsc --watch",
+    "lint": "n8n-node lint",
+    "lint:fix": "n8n-node lint --fix",
     "prepublishOnly": "npm run build"
   },
   "files": [
@@ -45,6 +47,7 @@
     ]
   },
   "devDependencies": {
+    "@n8n/node-cli": "^1.6.3",
     "@types/node": "22.10.2",
     "n8n-workflow": "2.49.3",
     "typescript": "5.6.3"

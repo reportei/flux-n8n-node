@@ -37,7 +37,7 @@ On self-hosted n8n: **Settings → Community Nodes → Install**, then enter `@r
 
 ## Credentials
 
-Create an API key in Flux under **Account settings → API**. The **Base URL** field exists only to point at a test environment.
+Create an API key on the [API Tokens](https://flux.reportei.com/company/edit/api) page of your Flux account settings, with the scopes your workflows need (`posts:read`, `posts:update`, `reviews:create`, `integrations:read`). The **Base URL** field exists only to point at a test environment.
 
 ## Development
 

@@ -4,14 +4,17 @@ import type {
 	INodeExecutionData,
 	INodeType,
 	INodeTypeDescription,
+	JsonObject,
 } from 'n8n-workflow';
-import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+import { NodeApiError, NodeConnectionTypes, NodeOperationError, sleep } from 'n8n-workflow';
 
 import {
 	fluxApiRequest,
 	getAccounts,
 	getProjects,
 	getReviewGroups,
+	pathId,
+	simplifyPost,
 	splitIds,
 	splitList,
 } from './GenericFunctions';
@@ -22,7 +25,8 @@ export class Flux implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'Flux',
 		name: 'flux',
-		icon: 'file:flux.svg',
+		icon: { light: 'file:flux.svg', dark: 'file:flux.dark.svg' },
+		usableAsTool: true,
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -107,7 +111,7 @@ export class Flux implements INodeType {
 				required: true,
 				default: [],
 				description:
-					'Where to publish. Choose from the list, or specify "integrationId:format" values using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+					'Choose from the list, or specify IDs using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
 				displayOptions: { show: { resource: ['post'], operation: ['create'] } },
 			},
 			{
@@ -120,34 +124,18 @@ export class Flux implements INodeType {
 					{ name: 'Publish Now', value: 'publish_now' },
 					{ name: 'Send to Review', value: 'send_to_review' },
 				],
+				required: true,
 				default: 'draft',
-				displayOptions: { show: { resource: ['post'], operation: ['create'] } },
-			},
-			{
-				displayName: 'Caption',
-				name: 'caption',
-				type: 'string',
-				typeOptions: { rows: 4 },
-				default: '',
-				displayOptions: { show: { resource: ['post'], operation: ['create'] } },
-			},
-			{
-				displayName: 'Media URLs',
-				name: 'mediaUrls',
-				type: 'string',
-				default: '',
-				description:
-					'Public HTTPS links to images or videos, separated by commas, in carousel order. Flux downloads them before creating the post.',
 				displayOptions: { show: { resource: ['post'], operation: ['create'] } },
 			},
 			{
 				displayName: 'Publish At',
 				name: 'scheduleAt',
 				type: 'dateTime',
+				required: true,
 				default: '',
-				description: 'Required to schedule',
 				displayOptions: {
-					show: { resource: ['post'], operation: ['create'], intent: ['schedule', 'send_to_review'] },
+					show: { resource: ['post'], operation: ['create'], intent: ['schedule'] },
 				},
 			},
 			{
@@ -159,11 +147,24 @@ export class Flux implements INodeType {
 				displayOptions: { show: { resource: ['post'], operation: ['create'] } },
 				options: [
 					{
+						displayName: 'Caption',
+						name: 'caption',
+						type: 'string',
+						typeOptions: { rows: 4 },
+						default: '',
+					},
+					{
 						displayName: 'Individual Approval',
 						name: 'individualApproval',
 						type: 'boolean',
 						default: false,
 						description: 'Whether this post is reviewed on its own instead of by a review group',
+					},
+					{
+						displayName: 'Internal Title',
+						name: 'title',
+						type: 'string',
+						default: '',
 					},
 					{
 						displayName: 'Media IDs',
@@ -173,12 +174,27 @@ export class Flux implements INodeType {
 						description: 'IDs returned by Media → Upload, separated by commas',
 					},
 					{
+						displayName: 'Media URLs',
+						name: 'mediaUrls',
+						type: 'string',
+						default: '',
+						description:
+							'Public HTTPS links to images or videos, separated by commas, in carousel order. Flux downloads them before creating the post.',
+					},
+					{
 						displayName: 'Media Wait (Seconds)',
 						name: 'mediaWaitSeconds',
 						type: 'number',
 						typeOptions: { minValue: 0 },
 						default: 120,
 						description: 'How long to wait for Flux to finish downloading large media',
+					},
+					{
+						displayName: 'Planned Publish Date',
+						name: 'reviewScheduleAt',
+						type: 'dateTime',
+						default: '',
+						description: 'Date to publish after approval. Only used with the Send to Review action.',
 					},
 					{
 						displayName: 'Publish Only If Approved',
@@ -196,12 +212,6 @@ export class Flux implements INodeType {
 						description:
 							'Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
 					},
-					{
-						displayName: 'Internal Title',
-						name: 'title',
-						type: 'string',
-						default: '',
-					},
 				],
 			},
 
@@ -212,6 +222,14 @@ export class Flux implements INodeType {
 				required: true,
 				default: 0,
 				displayOptions: { show: { resource: ['post'], operation: ['get', 'update', 'review'] } },
+			},
+			{
+				displayName: 'Simplify',
+				name: 'simplify',
+				type: 'boolean',
+				default: true,
+				description: 'Whether to return a simplified version of the response instead of the raw data',
+				displayOptions: { show: { resource: ['post'], operation: ['get', 'update'] } },
 			},
 			{
 				displayName: 'Update Fields',
@@ -245,17 +263,27 @@ export class Flux implements INodeType {
 					{ name: 'Approve', value: 'approved' },
 					{ name: 'Request Changes', value: 'request_changes' },
 				],
+				required: true,
 				default: 'approved',
 				displayOptions: { show: { resource: ['post'], operation: ['review'] } },
 			},
 			{
-				displayName: 'Comment',
-				name: 'comments',
-				type: 'string',
-				typeOptions: { rows: 3 },
-				default: '',
-				description: 'Required to request changes',
+				displayName: 'Additional Fields',
+				name: 'reviewFields',
+				type: 'collection',
+				placeholder: 'Add Field',
+				default: {},
 				displayOptions: { show: { resource: ['post'], operation: ['review'] } },
+				options: [
+					{
+						displayName: 'Comment',
+						name: 'comments',
+						type: 'string',
+						typeOptions: { rows: 3 },
+						default: '',
+						description: 'Required to request changes',
+					},
+				],
 			},
 
 			{
@@ -268,12 +296,21 @@ export class Flux implements INodeType {
 				displayOptions: { show: { resource: ['post'], operation: ['publish'] } },
 			},
 			{
-				displayName: 'Post IDs',
-				name: 'postIds',
-				type: 'string',
-				default: '',
-				description: 'Separated by commas. Leave empty to publish every post of the group.',
+				displayName: 'Additional Fields',
+				name: 'publishFields',
+				type: 'collection',
+				placeholder: 'Add Field',
+				default: {},
 				displayOptions: { show: { resource: ['post'], operation: ['publish'] } },
+				options: [
+					{
+						displayName: 'Post IDs',
+						name: 'postIds',
+						type: 'string',
+						default: '',
+						description: 'Separated by commas. Leave empty to publish every post of the group.',
+					},
+				],
 			},
 
 			{
@@ -317,11 +354,15 @@ export class Flux implements INodeType {
 									project_id: this.getNodeParameter('projectId', i) as number,
 									source_url: this.getNodeParameter('sourceUrl', i) as string,
 								})
-							: await fluxApiRequest.call(this, 'GET', `/media/${this.getNodeParameter('mediaId', i)}`);
+							: await fluxApiRequest.call(this, 'GET', `/media/${pathId.call(this, this.getNodeParameter('mediaId', i), 'Media ID')}`);
 				} else if (operation === 'create') {
 					response = await createPost.call(this, i);
 				} else if (operation === 'get') {
-					response = await fluxApiRequest.call(this, 'GET', `/posts/${this.getNodeParameter('postId', i)}`);
+					response = await fluxApiRequest.call(
+						this,
+						'GET',
+						`/posts/${pathId.call(this, this.getNodeParameter('postId', i), 'Post ID')}`,
+					);
 				} else if (operation === 'update') {
 					const fields = this.getNodeParameter('updateFields', i) as IDataObject;
 					const body: IDataObject = {};
@@ -331,12 +372,12 @@ export class Flux implements INodeType {
 					response = await fluxApiRequest.call(
 						this,
 						'PATCH',
-						`/posts/${this.getNodeParameter('postId', i)}`,
+						`/posts/${pathId.call(this, this.getNodeParameter('postId', i), 'Post ID')}`,
 						body,
 					);
 				} else if (operation === 'review') {
-					const comments = this.getNodeParameter('comments', i) as string;
-					response = await fluxApiRequest.call(this, 'POST', `/posts/${this.getNodeParameter('postId', i)}/reviews`, {
+					const comments = (this.getNodeParameter('reviewFields', i, {}) as IDataObject).comments as string | undefined;
+					response = await fluxApiRequest.call(this, 'POST', `/posts/${pathId.call(this, this.getNodeParameter('postId', i), 'Post ID')}/reviews`, {
 						status: this.getNodeParameter('decision', i) as string,
 						comments: comments || null,
 					});
@@ -344,13 +385,21 @@ export class Flux implements INodeType {
 					response = await publishGroup.call(this, i);
 				}
 
-				returnData.push({ json: (response.data as IDataObject) ?? response, pairedItem: { item: i } });
+				let json = (response.data as IDataObject) ?? response;
+				if (resource === 'post' && ['get', 'update'].includes(operation) && this.getNodeParameter('simplify', i, true)) {
+					json = simplifyPost(json);
+				}
+
+				returnData.push({ json, pairedItem: { item: i } });
 			} catch (error) {
 				if (this.continueOnFail()) {
 					returnData.push({ json: { error: (error as Error).message }, pairedItem: { item: i } });
 					continue;
 				}
-				throw error;
+				throw new NodeApiError(this.getNode(), error as JsonObject, {
+					itemIndex: i,
+					message: (error as Error).message,
+				});
 			}
 		}
 
@@ -364,7 +413,7 @@ async function createPost(this: IExecuteFunctions, i: number): Promise<IDataObje
 	const waitSeconds = additional.mediaWaitSeconds === undefined ? 120 : Number(additional.mediaWaitSeconds);
 
 	const mediaIds: number[] = [];
-	for (const url of splitList(this.getNodeParameter('mediaUrls', i))) {
+	for (const url of splitList(additional.mediaUrls)) {
 		const media = await fluxApiRequest.call(this, 'POST', '/media', { project_id: projectId, source_url: url });
 		mediaIds.push(Number((media.data as IDataObject).id));
 	}
@@ -383,7 +432,7 @@ async function createPost(this: IExecuteFunctions, i: number): Promise<IDataObje
 					{ itemIndex: i },
 				);
 			}
-			await new Promise((resolve) => setTimeout(resolve, MEDIA_POLL_INTERVAL_MS));
+			await sleep(MEDIA_POLL_INTERVAL_MS);
 		}
 		if (status !== 'ready') {
 			throw new NodeOperationError(this.getNode(), `Flux could not download media ${id}. Check that the link is public.`, {
@@ -409,15 +458,14 @@ async function createPost(this: IExecuteFunctions, i: number): Promise<IDataObje
 	const body: IDataObject = {
 		project_id: projectId,
 		intent,
-		caption: (this.getNodeParameter('caption', i) as string) || null,
+		caption: (additional.caption as string) || null,
 		media_ids: mediaIds,
 		posts,
 	};
 
-	if (['schedule', 'send_to_review'].includes(intent)) {
-		const scheduleAt = this.getNodeParameter('scheduleAt', i) as string;
-		if (scheduleAt) body.schedule_at = scheduleAt;
-	}
+	const scheduleAt =
+		intent === 'schedule' ? (this.getNodeParameter('scheduleAt', i) as string) : (additional.reviewScheduleAt as string);
+	if (['schedule', 'send_to_review'].includes(intent) && scheduleAt) body.schedule_at = scheduleAt;
 	if (additional.title) body.title = additional.title;
 	if (additional.reviewGroupId) body.review_group_id = Number(additional.reviewGroupId);
 	if (additional.individualApproval !== undefined) body.individual_approval = additional.individualApproval;
@@ -427,8 +475,8 @@ async function createPost(this: IExecuteFunctions, i: number): Promise<IDataObje
 }
 
 async function publishGroup(this: IExecuteFunctions, i: number): Promise<IDataObject> {
-	const groupId = this.getNodeParameter('assetGroupId', i);
-	let postIds = splitIds(this.getNodeParameter('postIds', i));
+	const groupId = pathId.call(this, this.getNodeParameter('assetGroupId', i), 'Post Group ID');
+	let postIds = splitIds((this.getNodeParameter('publishFields', i, {}) as IDataObject).postIds);
 
 	if (postIds.length === 0) {
 		const group = await fluxApiRequest.call(this, 'GET', `/posts/group/${groupId}`);

@@ -9,7 +9,7 @@ import type {
 	INodePropertyOptions,
 	JsonObject,
 } from 'n8n-workflow';
-import { NodeApiError } from 'n8n-workflow';
+import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 
 type FluxContext = IExecuteFunctions | IHookFunctions | ILoadOptionsFunctions;
 
@@ -64,9 +64,20 @@ export async function fluxApiRequestAllItems(
 /**
  * Flux answers errors as {error: {type, message, details}}; without this n8n shows only the status.
  */
-function fluxErrorDetails(error: any): { message?: string; description?: string; httpCode?: string } {
-	const body = error?.response?.body ?? error?.response?.data ?? error?.cause?.response?.data;
-	const envelope = body?.error;
+interface ErrorLike {
+	httpCode?: string | number;
+	response?: { status?: number; body?: { error?: FluxErrorBody }; data?: { error?: FluxErrorBody } };
+	cause?: { response?: { data?: { error?: FluxErrorBody } } };
+}
+
+interface FluxErrorBody {
+	message?: string;
+	details?: Record<string, unknown>;
+}
+
+function fluxErrorDetails(rawError: unknown): { message?: string; description?: string; httpCode?: string } {
+	const error = rawError as ErrorLike;
+	const envelope = (error?.response?.body ?? error?.response?.data ?? error?.cause?.response?.data)?.error;
 
 	if (!envelope?.message) return {};
 
@@ -82,8 +93,40 @@ function fluxErrorDetails(error: any): { message?: string; description?: string;
 	};
 }
 
-export function isNotFound(error: any): boolean {
+export function isNotFound(rawError: unknown): boolean {
+	const error = rawError as ErrorLike;
 	return String(error?.httpCode ?? error?.response?.status ?? '') === '404';
+}
+
+/**
+ * Ids reach the URL path, and an expression can put anything in a number field.
+ */
+export function pathId(this: FluxContext, value: unknown, label: string): number {
+	const id = Number(value);
+
+	if (!Number.isInteger(id) || id <= 0) {
+		throw new NodeOperationError(this.getNode(), `${label} must be a positive whole number.`);
+	}
+
+	return id;
+}
+
+const SIMPLE_POST_FIELDS = [
+	'id',
+	'asset_group_id',
+	'project',
+	'network',
+	'account',
+	'type',
+	'status',
+	'review_status',
+	'caption',
+	'schedule_at',
+	'published_url',
+];
+
+export function simplifyPost(post: IDataObject): IDataObject {
+	return Object.fromEntries(Object.entries(post).filter(([key]) => SIMPLE_POST_FIELDS.includes(key)));
 }
 
 export function splitIds(value: unknown): number[] {
