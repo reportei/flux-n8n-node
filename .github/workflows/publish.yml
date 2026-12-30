@@ -7,7 +7,7 @@ on:
 
 permissions:
   contents: read
-  # Signs the npm provenance that n8n asks of verified community nodes.
+  # Authenticates on npm (trusted publishing) and signs the provenance n8n requires.
   id-token: write
 
 jobs:
@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 'lts/*'
           registry-url: https://registry.npmjs.org
 
       - name: Check that the tag matches package.json
@@ -32,5 +32,3 @@ jobs:
       - run: npm run build
 
       - run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
